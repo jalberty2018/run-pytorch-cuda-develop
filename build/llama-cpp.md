@@ -2,9 +2,9 @@
 
 ## Build Versions
 
-Configuration updated: **2026-09-22**
+Configuration updated: **2026-12-27**
 
-- `llama.cpp`: **b10218** (`de69995`)
+- `llama.cpp`: **[v1.2.0](https://github.com/ggml-org/llama.cpp/releases/tag/v1.2.0)** (`7b923e60af99239b876f33c192b736623ab573cf`)
 - CUDA Toolkit: **13.0.x**
 - Build image: `run-pytorch-cuda-develop`
 - Platform: Ubuntu 24.04, x86_64
@@ -12,8 +12,8 @@ Configuration updated: **2026-09-22**
 The CUDA 13.0.x build must be validated using the checks below. Record the
 exact toolkit patch version reported by `nvcc --version` with the build.
 
-The release tag is pinned so the build can be reproduced. Update
-`LLAMA_CPP_TAG` deliberately after checking the upstream release notes and
+The release tag and full commit SHA are pinned so the build can be reproduced. Update
+`LLAMA_CPP_VERSION` and `LLAMA_CPP_COMMIT` together deliberately after checking the upstream release notes and
 repeating the binary and runtime verification below.
 
 Unlike [`llama-cpp-python.md`](llama-cpp-python.md), this guide builds the
@@ -83,7 +83,8 @@ python -m pip install --upgrade cmake ninja
 ## Configuration
 
 ```bash
-export LLAMA_CPP_TAG="b10218"
+export LLAMA_CPP_VERSION="v1.2.0"
+export LLAMA_CPP_COMMIT="7b923e60af99239b876f33c192b736623ab573cf"
 export CUDAARCHS="80-real;86-real;89-real;90-real;100a-real;120a-real"
 
 export LLAMA_CPP_SOURCE="/workspace/llama.cpp"
@@ -95,7 +96,8 @@ export CMAKE_BUILD_PARALLEL_LEVEL=16
 Verify the values before building:
 
 ```bash
-echo "LLAMA_CPP_TAG=${LLAMA_CPP_TAG}"
+echo "LLAMA_CPP_VERSION=${LLAMA_CPP_VERSION}"
+echo "LLAMA_CPP_COMMIT=${LLAMA_CPP_COMMIT}"
 echo "CUDAARCHS=${CUDAARCHS}"
 echo "LLAMA_CPP_SOURCE=${LLAMA_CPP_SOURCE}"
 echo "LLAMA_CPP_BUILD=${LLAMA_CPP_BUILD}"
@@ -115,6 +117,8 @@ tuned only for the build machine and avoids automatic GPU detection.
 
 ## Get the Pinned Source
 
+Clone the release tag, verify its full commit SHA and check out that commit.
+The check stops the shell if the tag does not match the pinned commit.
 Start from a clean workspace path:
 
 ```bash
@@ -122,20 +126,26 @@ cd /workspace
 rm -rf /workspace/llama.cpp /workspace/llama-cpp-dist
 
 git clone \
-    --branch "${LLAMA_CPP_TAG}" \
+    --branch "${LLAMA_CPP_VERSION}" \
     --depth 1 \
     https://github.com/ggml-org/llama.cpp.git \
     "${LLAMA_CPP_SOURCE}"
 
-git -C "${LLAMA_CPP_SOURCE}" rev-parse --short HEAD
+if [ "$(git -C "${LLAMA_CPP_SOURCE}" rev-parse HEAD)" != "${LLAMA_CPP_COMMIT}" ]; then
+    echo "ERROR: ${LLAMA_CPP_VERSION} does not match ${LLAMA_CPP_COMMIT}" >&2
+    exit 1
+fi
+git -C "${LLAMA_CPP_SOURCE}" checkout --detach "${LLAMA_CPP_COMMIT}"
+
+git -C "${LLAMA_CPP_SOURCE}" rev-parse HEAD
 git -C "${LLAMA_CPP_SOURCE}" describe --tags --exact-match
 ```
 
 Expected:
 
 ```text
-de69995
-b10218
+7b923e60af99239b876f33c192b736623ab573cf
+v1.2.0
 ```
 
 ---
@@ -156,6 +166,8 @@ cmake \
     -DGGML_NATIVE=OFF \
     -DBUILD_SHARED_LIBS=ON \
     -DLLAMA_BUILD_TESTS=OFF \
+    -DLLAMA_BUILD_TOOLS=ON \
+    -DLLAMA_TOOLS_INSTALL=ON \
     -DLLAMA_BUILD_EXAMPLES=ON \
     -DLLAMA_BUILD_SERVER=ON
 
@@ -214,16 +226,6 @@ compatible NVIDIA driver and GPU.
 ---
 
 ## Verify Native CUDA Architectures
-
-Locate the installed CUDA backend:
-
-```bash
-CUDA_SO=$(find "${LLAMA_CPP_PREFIX}" \
-    -type f -name 'libggml-cuda.so*' -print -quit)
-
-test -n "${CUDA_SO}"
-echo "${CUDA_SO}"
-```
 
 Require every configured architecture in the shared library:
 
@@ -350,14 +352,17 @@ emits its end token. In the verified run, the model identified an open hand,
 five colored objects and turtle-like symbols, then returned a complete Dutch
 answer.
 
-The b10218 experimental multimodal CLI can emit warnings about unused
+The previously verified b10218 experimental multimodal CLI emitted warnings about unused
 `blk.64` tensors and non-consecutive token positions. These warnings did not
 prevent image encoding or a correct response in the verified run. The
 `blk.64` tensors belong to the model's extra next-token-prediction component
-and are ignored by this inference path. The CLI also does not accept the
-`--reasoning` option in this release; `/no_think` is included in the prompt to
+and are ignored by this inference path. That CLI also did not accept the
+`--reasoning` option in that release; `/no_think` is included in the prompt to
 request a concise response. The active Jinja template may still produce a
 short reasoning section before the final answer.
+
+Repeat this test with v1.2.0; the observations above describe the earlier
+b10218 run and have not been revalidated for this pinned build.
 
 Treat a failed image encode, a projector/model incompatibility error, a CUDA
 backend load failure or an absent final description as a failed test. Because
@@ -366,15 +371,70 @@ that retains the base model's vision architecture.
 
 ---
 
+## Optional Qwen4-35B-A3B Vision-Language Test
+
+Download the Q4_K_M language model and its matching BF16 vision projector:
+
+```bash
+hf download aimeri/Qwen4-35B-A3B-heretic-uncensored-GGUF \
+    Qwen4-35B-A3B-heretic-uncensored-Q4_K_M.gguf \
+    mmproj-Qwen4-35B-A3B-heretic-uncensored-BF16.gguf \
+    --local-dir /workspace/models
+```
+
+In a fresh shell, activate the installed tools and libraries:
+
+```bash
+export PATH="/workspace/llama-cpp-dist/bin:${PATH}"
+export LD_LIBRARY_PATH="/workspace/llama-cpp-dist/lib:${LD_LIBRARY_PATH:-}"
+llama-mtmd-cli --version
+```
+
+Download the test image and run inference:
+
+```bash
+curl -fL \
+    https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/p-blog/candy.JPG \
+    -o /workspace/candy.jpg
+
+QWEN4_DIR=/workspace/models
+llama-mtmd-cli \
+    --model "${QWEN4_DIR}/Qwen4-35B-A3B-heretic-uncensored-Q4_K_M.gguf" \
+    --mmproj "${QWEN4_DIR}/mmproj-Qwen4-35B-A3B-heretic-uncensored-BF16.gguf" \
+    --image /workspace/candy.jpg \
+    --prompt "Wat ligt er op de hand? Beschrijf kort in het Nederlands wat je ziet." \
+    --n-gpu-layers 99 \
+    --ctx-size 8192 \
+    --predict 2048
+```
+
+Check that the log reports CUDA layer offloading and successful image
+encoding. The Dutch answer should describe the colored objects on the hand.
+
+On llama.cpp v1.2.0 (commit `7b923e6`), a pod run used
+`Qwen4-35B-A3B-heretic-uncensored-Q4_K_M.gguf` and the same BF16 projector,
+both under `/workspace/models`. Image encoding took 299 ms. The Dutch answer
+identified five turquoise, orange and green candies on an open hand.
+
+The log showed layer 1 assigned to CUDA0 and reported that the direct
+depthwise convolution optimization was disabled. Inference completed.
+For grounding tasks that require locating objects precisely, the runtime
+recommends adding `--image-min-tokens 1024`.
+
+---
+
 ## Package the Native Build
 
 ```bash
-tar \
-    -C "${LLAMA_CPP_PREFIX}" \
-    -czf "/workspace/llama-cpp-${LLAMA_CPP_TAG}-cu130-linux-x86_64.tar.gz" \
-    .
+LLAMA_CPP_PREFIX=/workspace/llama-cpp-dist
+LLAMA_CPP_VERSION=v1.2.0
+archive="llama-cpp-${LLAMA_CPP_VERSION}-cu130-linux-x86_64.tar.gz"
 
-sha256sum "/workspace/llama-cpp-${LLAMA_CPP_TAG}-cu130-linux-x86_64.tar.gz"
+cd /workspace &&
+    tar -czf "$archive" -C "$LLAMA_CPP_PREFIX" . &&
+    tar -tzf "$archive" ./bin/llama-mtmd-cli &&
+    sha256sum "$archive" > "$archive.sha256" &&
+    sha256sum -c "$archive.sha256"
 ```
 
 The runtime needs a CUDA 13.0-compatible NVIDIA driver and CUDA 13.0 runtime libraries,
@@ -385,7 +445,8 @@ but not Git, CMake, Ninja, CUDA headers, `nvcc` or a C/C++ compiler.
 # Short Build Version
 
 ```bash
-export LLAMA_CPP_TAG="b10218"
+export LLAMA_CPP_VERSION="v1.2.0"
+export LLAMA_CPP_COMMIT="7b923e60af99239b876f33c192b736623ab573cf"
 export CUDAARCHS="80-real;86-real;89-real;90-real;100a-real;120a-real"
 export LLAMA_CPP_SOURCE="/workspace/llama.cpp"
 export LLAMA_CPP_BUILD="/workspace/llama.cpp/build-cuda"
@@ -394,9 +455,15 @@ export LLAMA_CPP_PREFIX="/workspace/llama-cpp-dist"
 cd /workspace
 rm -rf "${LLAMA_CPP_SOURCE}" "${LLAMA_CPP_PREFIX}"
 
-git clone --branch "${LLAMA_CPP_TAG}" --depth 1 \
+git clone --branch "${LLAMA_CPP_VERSION}" --depth 1 \
     https://github.com/ggml-org/llama.cpp.git \
     "${LLAMA_CPP_SOURCE}"
+
+if [ "$(git -C "${LLAMA_CPP_SOURCE}" rev-parse HEAD)" != "${LLAMA_CPP_COMMIT}" ]; then
+    echo "ERROR: ${LLAMA_CPP_VERSION} does not match ${LLAMA_CPP_COMMIT}" >&2
+    exit 1
+fi
+git -C "${LLAMA_CPP_SOURCE}" checkout --detach "${LLAMA_CPP_COMMIT}"
 
 cmake -S "${LLAMA_CPP_SOURCE}" -B "${LLAMA_CPP_BUILD}" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
@@ -408,6 +475,8 @@ cmake -S "${LLAMA_CPP_SOURCE}" -B "${LLAMA_CPP_BUILD}" -G Ninja \
     -DGGML_NATIVE=OFF \
     -DBUILD_SHARED_LIBS=ON \
     -DLLAMA_BUILD_TESTS=OFF \
+    -DLLAMA_BUILD_TOOLS=ON \
+    -DLLAMA_TOOLS_INSTALL=ON \
     -DLLAMA_BUILD_EXAMPLES=ON \
     -DLLAMA_BUILD_SERVER=ON
 
